@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17
+    container_name: packsmart-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-packsmart}
+      POSTGRES_USER: ${POSTGRES_USER:-packsmart}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-this-local-password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - packsmart-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-packsmart} -d ${POSTGRES_DB:-packsmart}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  packsmart-postgres-data:
