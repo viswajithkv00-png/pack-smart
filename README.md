@@ -2,13 +2,13 @@
 
 **PackSmart – Interactive 3D Package Arrangement and Space Utilization System** is an MCA final-year project for planning package arrangements inside rectangular containers.
 
-This repository is being built one phase at a time. Phase 1 establishes and verifies the frontend, API, and database development foundation. Packing logic, accounts, 3D rendering, metrics, and AI recommendations are intentionally not implemented yet.
+This repository is being built one phase at a time. Phases 1 and 2 establish the frontend, API, architecture, and PostgreSQL persistence foundation. Full authentication, CRUD endpoints, packing logic, 3D rendering, metrics workflows, and AI recommendations are intentionally deferred.
 
 ## Phase checklist
 
 - [x] Phase 1 – Project initialization foundation
 - [x] Phase 1 – Verify frontend, backend, and PostgreSQL startup in the local environment
-- [ ] Phase 2 – Architecture and database schema
+- [x] Phase 2 – Architecture, normalized schema, SQLAlchemy models, Alembic migration, and PostgreSQL integration verification
 - [ ] Phase 3 – Authentication and project management
 - [ ] Phase 4 – Container and package management
 - [ ] Phase 5 – Packing algorithm engine
@@ -36,6 +36,11 @@ Versions below are pinned in the frontend package metadata/lockfile or backend r
 | FastAPI           | 0.135.2                            |
 | Uvicorn           | 0.42.0                             |
 | Pydantic          | 2.12.5                             |
+| SQLAlchemy        | 2.0.58                             |
+| Alembic           | 1.20.1                             |
+| Psycopg            | 3.3.9 (binary extra)               |
+| Pydantic Settings | 2.16.4                             |
+| python-dotenv      | 1.2.4                              |
 | Git               | 2.52.0                             |
 | Docker            | 29.7.2                             |
 | Docker Compose    | 5.5.0                              |
@@ -47,7 +52,14 @@ Versions below are pinned in the frontend package metadata/lockfile or backend r
 PackSmart/
 ├── backend/
 │   ├── app/
+│   │   ├── core/config.py
+│   │   ├── database/{base,session}.py
+│   │   ├── models/
 │   │   └── main.py
+│   ├── alembic/
+│   │   ├── env.py
+│   │   └── versions/
+│   ├── tests/
 │   ├── .python-version
 │   ├── requirements.txt
 │   └── .venv/
@@ -58,6 +70,13 @@ PackSmart/
 ├── .env.example
 ├── .gitignore
 ├── docker-compose.yml
+├── docs/
+│   ├── SYSTEM_ARCHITECTURE.md
+│   ├── DATABASE_SCHEMA.md
+│   ├── API_SPECIFICATION.md
+│   ├── PACKING_ENGINE_DESIGN.md
+│   ├── PROJECT_STRUCTURE.md
+│   └── PHASE_2_REPORT.md
 └── README.md
 ```
 
@@ -68,7 +87,7 @@ Open PowerShell in the repository root (`D:\pack smart`).
 Copy the environment template once if a local `.env` file does not already exist:
 
 ```powershell
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 The example password is only for local development. Keep `.env` private; it is ignored by Git. Never commit real credentials or API keys.
@@ -91,6 +110,7 @@ docker exec packsmart-postgres pg_isready -U packsmart -d packsmart
 ```
 
 The database uses a named Docker volume so its data survives container restarts.
+If a persistent volume was initialized with a different database password, changing the container's `POSTGRES_PASSWORD` environment setting does not update the password already stored in PostgreSQL. Set `DATABASE_URL` in the ignored `.env` to the volume's existing credential, or deliberately rotate the database role password. Do not delete the volume to resolve an authentication mismatch.
 
 ### Start the backend
 
@@ -101,12 +121,14 @@ From a new PowerShell terminal:
 ```powershell
 Set-Location 'D:\pack smart\backend'
 .\.venv\Scripts\Activate.ps1
+alembic upgrade head
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 Visit:
 
 - API health: `http://127.0.0.1:8000/api/v1/health`
+- Database readiness: `http://127.0.0.1:8000/api/v1/health/database`
 - API documentation: `http://127.0.0.1:8000/docs`
 
 Expected health response:
@@ -118,7 +140,18 @@ Expected health response:
 }
 ```
 
-The health endpoint reports API process availability only. It does not check PostgreSQL connectivity.
+The health endpoint reports process liveness only. The database readiness route executes `SELECT 1` and returns a sanitized `503` when the database is unavailable.
+
+### Run backend integration checks
+
+With a PostgreSQL database configured by `DATABASE_URL` in the root `.env` and its schema migrated:
+
+```powershell
+Set-Location 'D:\pack smart\backend'
+alembic current
+alembic check
+python -m unittest discover -s tests -v
+```
 
 ### Start the frontend
 
@@ -163,18 +196,19 @@ The following checks have been completed successfully in the local Windows devel
 - Container health status reported `healthy`.
 - PostgreSQL accepted connections.
 - A SQL query successfully returned the database name, database user, and PostgreSQL version.
+- Phase 2 migration and integration tests used an isolated disposable PostgreSQL 17.11 container and then removed it.
 
 ### Verification boundary
 
-Frontend, backend, and PostgreSQL have been verified as independent services. **FastAPI-to-PostgreSQL connectivity has not yet been implemented or tested.**
-
-The `DATABASE_URL` in `.env.example` is currently a configuration template. The backend does not use it yet. Database configuration and integration are planned for a later phase.
+FastAPI-to-PostgreSQL configuration, session management, a database readiness route, and the Alembic migration are implemented and were verified against the disposable PostgreSQL test database. The persistent `packsmart-postgres` container is healthy, but its host-side login rejected the documented placeholder password during this Phase 2 session, indicating its stored role credential differs from its current container environment. The existing persistent database was not modified. Configure `.env` with the credential that matches that volume before using the app against it.
 
 ## Development notes
 
 - API routes are versioned under `/api/v1` from the first endpoint.
-- The current health endpoint reports API process availability only.
-- Database connectivity and database health checks will be implemented when backend database configuration is introduced.
+- `/api/v1/health` reports process liveness; `/api/v1/health/database` checks a real database connection.
+- Alembic migrations are applied explicitly and are not run automatically at API startup.
+- FastAPI uses request-scoped SQLAlchemy sessions; services own transaction boundaries through `transaction_scope`.
+- Current integration tests passed against an isolated PostgreSQL 17.11 instance. The pre-existing persistent Compose volume needs a matching `.env` database credential before connecting from the host.
 - The packing engine will remain deterministic heuristic code.
 - AI will only advise using computed results in a later phase; it must not invent package coordinates or utilization metrics.
 - Never put secrets in frontend variables or commit a real `.env` file.

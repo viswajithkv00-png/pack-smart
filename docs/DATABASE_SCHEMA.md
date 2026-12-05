@@ -1,0 +1,233 @@
+# PackSmart Database Schema
+
+## Design goals
+
+Editable project definitions are normalized. Every packing run captures the exact inputs, strategy version, and configuration it used, so later edits or deletion of source definitions cannot rewrite history. Per-instance run records make individual placements queryable and ensure unplaced packages have an explicit reason without creating a placement row.
+
+Dimensions and weights use `NUMERIC(12, 3)` to preserve decimal measurements without binary floating-point rounding. Volumes use `NUMERIC(20, 3)`. Each definition and snapshot records its declared unit (`mm`, `cm`, `m`, or `in`), and source packages and containers may use different units. Before any geometric calculation, the future packing engine must convert every package and container dimension to one documented canonical unit. It must never assume input units match. Preserve declared units in input snapshots and identify the canonical unit used by calculated results. All primary keys are UUIDs. Timestamps are timezone-aware and default to PostgreSQL `now()`.
+
+## Entity relationships
+
+```mermaid
+erDiagram
+  USERS ||--o{ PROJECTS : owns
+  USERS ||--o{ PACKING_RUNS : owns_history
+  PROJECTS ||--o{ CONTAINER_DEFINITIONS : defines
+  PROJECTS ||--o{ PACKAGE_DEFINITIONS : defines
+  PROJECTS o|--o{ PACKING_RUNS : source_of
+  CONTAINER_DEFINITIONS o|--o{ PACKING_RUNS : selected_source
+  PACKING_RUNS ||--|{ RUN_CONTAINERS : snapshots_used
+  CONTAINER_DEFINITIONS o|--o{ RUN_CONTAINERS : source_snapshot
+  PACKING_RUNS ||--|{ RUN_ITEMS : snapshots_items
+  PACKAGE_DEFINITIONS o|--o{ RUN_ITEMS : source_snapshot
+  RUN_ITEMS ||--o| PLACEMENTS : placed_as
+  RUN_CONTAINERS ||--o{ PLACEMENTS : contains
+  PACKING_RUNS ||--o| PACKING_METRICS : summarizes
+  RUN_CONTAINERS ||--o| CONTAINER_METRICS : summarizes
+  PACKING_RUNS ||--o{ ADVISOR_REPORTS : may_explain
+
+  USERS {
+    uuid id PK
+    varchar name
+    varchar email UK
+    varchar password_hash
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  PROJECTS {
+    uuid id PK
+    uuid user_id FK
+    varchar project_name
+    text description
+    varchar status
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  CONTAINER_DEFINITIONS {
+    uuid id PK
+    uuid project_id FK
+    varchar container_name
+    numeric length
+    numeric width
+    numeric height
+    varchar unit
+    numeric max_weight
+    integer quantity_available
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  PACKAGE_DEFINITIONS {
+    uuid id PK
+    uuid project_id FK
+    varchar package_name
+    numeric length
+    numeric width
+    numeric height
+    varchar unit
+    numeric weight
+    integer quantity
+    integer priority
+    boolean rotation_allowed
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  PACKING_RUNS {
+    uuid id PK
+    uuid owner_user_id FK
+    uuid project_id FK
+    uuid source_container_definition_id FK
+    varchar project_name_snapshot
+    varchar container_name_snapshot
+    varchar algorithm_name
+    varchar algorithm_version
+    jsonb algorithm_configuration
+    jsonb input_snapshot
+    varchar status
+    integer total_package_instances
+    integer containers_used
+    integer execution_duration_ms
+    timestamptz created_at
+    timestamptz completed_at
+  }
+  RUN_CONTAINERS {
+    uuid id PK
+    uuid run_id FK
+    uuid source_container_definition_id FK
+    integer container_index
+    varchar container_name_snapshot
+    numeric length
+    numeric width
+    numeric height
+    varchar unit
+    numeric max_weight
+  }
+  RUN_ITEMS {
+    uuid id PK
+    uuid run_id FK
+    uuid source_package_definition_id FK
+    integer item_index
+    varchar package_name_snapshot
+    integer source_quantity_snapshot
+    numeric length
+    numeric width
+    numeric height
+    numeric weight
+    integer priority
+    boolean rotation_allowed
+    text unplaced_reason
+  }
+  PLACEMENTS {
+    uuid id PK
+    uuid run_id FK
+    uuid run_item_id FK,UK
+    uuid run_container_id FK
+    numeric position_x
+    numeric position_y
+    numeric position_z
+    numeric placed_length
+    numeric placed_width
+    numeric placed_height
+    varchar rotation_type
+    timestamptz created_at
+  }
+  PACKING_METRICS {
+    uuid id PK
+    uuid run_id FK,UK
+    numeric container_volume
+    numeric occupied_volume
+    numeric unused_volume
+    numeric utilization_percentage
+    integer packages_placed
+    integer packages_unplaced
+    timestamptz created_at
+  }
+  CONTAINER_METRICS {
+    uuid id PK
+    uuid run_container_id FK,UK
+    numeric container_volume
+    numeric occupied_volume
+    numeric unused_volume
+    numeric utilization_percentage
+    integer packages_placed
+    numeric weight_used
+    timestamptz created_at
+  }
+  ADVISOR_REPORTS {
+    uuid id PK
+    uuid run_id FK
+    varchar recommended_strategy
+    text explanation
+    jsonb compared_strategies
+    timestamptz created_at
+  }
+```
+
+## Table definitions
+
+### `users`
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `id` | UUID | Primary key, generated by application |
+| `name` | VARCHAR(120) | Required, non-empty after trimming |
+| `email` | VARCHAR(320) | Required, unique, stored normalized lowercase by future auth service |
+| `password_hash` | VARCHAR(255) | Required; hash only, never plaintext |
+| `created_at`, `updated_at` | TIMESTAMPTZ | Required; database-generated UTC-aware timestamps |
+
+### `projects`
+
+`user_id` references `users.id` with `ON DELETE RESTRICT`. Project status is constrained to `active` or `archived`. An index on `(user_id, updated_at)` supports an owner-scoped recent-project list. Project names are not globally unique; the owner may reuse names.
+
+### `container_definitions`
+
+Belongs to a project with `ON DELETE CASCADE`. Length, width, and height must be positive. `unit` is one of `mm`, `cm`, `m`, `in`. Optional `max_weight` and `quantity_available` must be positive when present. Index `project_id` for project workspace reads.
+
+### `package_definitions`
+
+Belongs to a project with `ON DELETE CASCADE`. Dimensions and `quantity` must be positive; unit is constrained to the supported units. Optional weight must be positive and optional priority must be nonnegative. `rotation_allowed` is required. Index `project_id` for project workspace reads.
+
+### `packing_runs`
+
+Run history is durable even if its project is deleted. `owner_user_id` references the owner with `ON DELETE RESTRICT`, retaining user-scoped history independently of the project. `project_id` and the selected source container FK use `ON DELETE SET NULL`. Required `project_name_snapshot`, strategy name/version, JSON configuration, and complete `input_snapshot` retain the exact calculation inputs. Status is constrained to `queued`, `running`, `completed`, or `failed`; counts and execution duration are nonnegative. Indexes on `(owner_user_id, created_at)`, `(project_id, created_at)`, and `(status, created_at)` support history and operations views.
+
+### `run_containers`
+
+One row per physical container used by a run. `run_id` uses `ON DELETE CASCADE`; the source definition uses `ON DELETE SET NULL`. Name, dimensions, unit, and optional weight limit are copied at run creation. `(run_id, container_index)` is unique; container index is zero-based and nonnegative. Positive dimension/optional weight checks are repeated on the snapshot.
+
+### `run_items`
+
+One row per physical package instance, not one row per package type. `run_id` uses `ON DELETE CASCADE`; source package definition uses `ON DELETE SET NULL`. Name, source quantity, dimensions, optional weight/priority, and rotation permission are snapshots. PostgreSQL triggers reject updates to these snapshot fields while allowing source references to become `NULL` on deletion. `(run_id, item_index)` is unique; item index is zero-based and nonnegative. `unplaced_reason` is nonblank when present. PostgreSQL triggers prevent an item with an unplaced reason from having a placement, and prevent adding a reason to an already placed item. A completed run's requirement that every item is either placed or explicitly unplaced is a transaction/service invariant for the future run persistence service.
+
+### `placements`
+
+Only successfully placed run items receive a row. `run_id` is stored with both referenced IDs. Composite foreign keys require `(run_id, run_item_id)` to identify a run item and `(run_id, run_container_id)` to identify a run container, so PostgreSQL rejects cross-run placements. The composite references cascade when either parent row is deleted. `run_item_id` remains unique, allowing at most one placement per physical item. Coordinates are nonnegative; oriented dimensions are positive. Rotation is one of `XYZ`, `XZY`, `YXZ`, `YZX`, `ZXY`, `ZYX`, identifying which original package axes map to container X/Y/Z. Coordinates use X=container length, Y=container width, Z=container height. A service must also verify unit normalization, bounds, and collision rules before insertion.
+
+### `packing_metrics` and `container_metrics`
+
+One summary row per run and one optional row per physical run container. Each row is unique on its owner FK and cascades with that run/run container. Volumes are nonnegative and reconcile exactly (`occupied_volume + unused_volume = container_volume`); utilization is between 0 and 100 inclusive; package counts are nonnegative; optional weight used is nonnegative. Occupied and unused volume are computed from actual placements; these values do not establish geometric fit.
+
+### `advisor_reports`
+
+Future AI explanations reference a run with `ON DELETE CASCADE`. Store strategy recommendation, explanation, and a minimized JSON list of compared computed strategies. Advisor output never stores or changes placements. The table is a schema placeholder in Phase 2; no AI integration is implemented.
+
+## Deletion and snapshot policy
+
+- Deleting a user with projects or packing-run history is rejected (`RESTRICT`) until account-retention behavior is implemented.
+- Deleting a project cascades editable container/package definitions.
+- A run's project and selected source-container references become `NULL`; snapshotted names/configuration remain.
+- Source definition references from run containers/items become `NULL`; all dimension/name/quantity snapshots remain.
+- Deleting a run cascades its containers, run items, placements, metrics, and advisor reports.
+- Database-level run-item deletion cascades its placement.
+- Application-level run creation persists a run, all snapshots, placements, and metrics in a single transaction. Any failure rolls back the complete run.
+
+PostgreSQL triggers make run, run-container, and run-item input snapshot fields immutable after insertion. Placement/unplaced conflicts are rejected by database triggers regardless of whether the conflicting write is attempted through SQLAlchemy or direct SQL. Source-definition foreign keys remain nullable and can be cleared by their `ON DELETE SET NULL` actions without changing the snapshots.
+
+## Indexes and constraints
+
+The models define UUID primary keys, named foreign keys/checks/unique constraints, positive dimension/quantity/weight checks, nonnegative coordinate/count/volume checks, bounded utilization, supported unit/status/rotation values, unique email, unique run/container and run/item indices, composite same-run placement foreign keys, and one placement/summary per owning record. Foreign-key lookup columns receive indexes where they support joins or scoped-list queries. Names use SQLAlchemy metadata naming conventions so Alembic migrations remain deterministic.
+
+The placement foreign keys are composite: `(run_id, run_item_id)` references `(run_id, id)` on `run_items`, and `(run_id, run_container_id)` references `(run_id, id)` on `run_containers`. The paired unique constraints on each parent support these references in PostgreSQL and make cross-run placement impossible at the database layer.
+
+## Phase 2 note
+
+All run/result tables are part of the initial schema even though the run API and engine arrive later. This makes history semantics explicit. No database trigger claims to validate 3D overlap; the deterministic engine and transaction service validate geometry before persistence.
