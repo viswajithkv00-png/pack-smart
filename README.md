@@ -2,7 +2,7 @@
 
 **PackSmart – Interactive 3D Package Arrangement and Space Utilization System** is an MCA final-year project for planning package arrangements inside rectangular containers.
 
-This repository is being built one phase at a time. Phases 1 and 2 establish the frontend, API, architecture, and PostgreSQL persistence foundation. Full authentication, CRUD endpoints, packing logic, 3D rendering, metrics workflows, and AI recommendations are intentionally deferred.
+This repository is being built one phase at a time. Phases 1–3 establish the frontend, API, PostgreSQL persistence, authentication, and project-management foundation. Container/package APIs, packing logic, 3D rendering, metrics workflows, and AI recommendations remain deferred.
 
 ## Phase checklist
 
@@ -41,6 +41,10 @@ Versions below are pinned in the frontend package metadata/lockfile or backend r
 | Psycopg            | 3.3.9 (binary extra)               |
 | Pydantic Settings | 2.16.4                             |
 | python-dotenv      | 1.2.4                              |
+| argon2-cffi        | 25.1.0                             |
+| PyJWT              | 2.15.1                             |
+| email-validator    | 2.4.0                              |
+| HTTPX2 (tests)     | 2.18.0                             |
 | Git               | 2.52.0                             |
 | Docker            | 29.7.2                             |
 | Docker Compose    | 5.5.0                              |
@@ -52,9 +56,12 @@ Versions below are pinned in the frontend package metadata/lockfile or backend r
 PackSmart/
 ├── backend/
 │   ├── app/
-│   │   ├── core/config.py
+│   │   ├── api/v1/endpoints/ (auth, projects)
+│   │   ├── core/ (config, security, dependencies)
 │   │   ├── database/{base,session}.py
 │   │   ├── models/
+│   │   ├── schemas/ (auth, user, project)
+│   │   ├── services/ (auth, projects)
 │   │   └── main.py
 │   ├── alembic/
 │   │   ├── env.py
@@ -62,6 +69,7 @@ PackSmart/
 │   ├── tests/
 │   ├── .python-version
 │   ├── requirements.txt
+│   ├── requirements-dev.txt
 │   └── .venv/
 ├── frontend/
 │   ├── app/
@@ -92,6 +100,14 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 
 The example password is only for local development. Keep `.env` private; it is ignored by Git. Never commit real credentials or API keys.
 
+Generate a local JWT signing secret from 32 cryptographically random bytes and add it to the ignored `.env` as `JWT_SECRET_KEY`:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Use the generated value only in `.env`; do not commit or share it. The example placeholder is rejected for token signing. Production startup also fails when the secret is missing, weak, or not URL-safe base64 encoding at least 256 bits.
+
 ### Start PostgreSQL
 
 Start Docker Desktop, then run these commands from the repository root:
@@ -121,6 +137,7 @@ From a new PowerShell terminal:
 ```powershell
 Set-Location 'D:\pack smart\backend'
 .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt -r requirements-dev.txt
 alembic upgrade head
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
@@ -152,6 +169,25 @@ alembic current
 alembic check
 python -m unittest discover -s tests -v
 ```
+
+These checks use the existing Phase 2 schema; Phase 3 adds no tables or migration. The full backend suite also exercises registration, login, bearer-token validation, and owner-scoped project routes. Run it against a disposable PostgreSQL database for isolated verification; never point verification at a database you intend to preserve.
+
+### Authentication and project API
+
+Registration normalizes email to lowercase and stores an Argon2id password hash. Login returns a 15-minute HS256 access token. Send it as `Authorization: Bearer <access-token>`; project endpoints derive ownership from the verified token subject. Phase 3 has no refresh-token, OAuth, or social-login endpoints.
+
+PowerShell examples (replace the sample password with a private test value):
+
+```powershell
+$registered = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/v1/auth/register' -ContentType 'application/json' -Body (@{ name = 'Asha'; email = 'asha@example.com'; password = 'replace-with-a-private-password' } | ConvertTo-Json)
+$login = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/v1/auth/login' -ContentType 'application/json' -Body (@{ email = 'asha@example.com'; password = 'replace-with-a-private-password' } | ConvertTo-Json)
+$headers = @{ Authorization = "Bearer $($login.access_token)" }
+Invoke-RestMethod -Method Get -Uri 'http://127.0.0.1:8000/api/v1/auth/me' -Headers $headers
+$project = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/v1/projects' -Headers $headers -ContentType 'application/json' -Body (@{ project_name = 'Warehouse A'; description = 'Local sample' } | ConvertTo-Json)
+Invoke-RestMethod -Method Patch -Uri "http://127.0.0.1:8000/api/v1/projects/$($project.id)" -Headers $headers -ContentType 'application/json' -Body (@{ status = 'archived' } | ConvertTo-Json)
+```
+
+Project routes are `POST/GET /api/v1/projects`, `GET/PATCH/DELETE /api/v1/projects/{project_id}`. Missing and non-owned project IDs both return `404`. Registration returns `409` for duplicate normalized email; invalid credentials return the same generic `401` response. Validation errors omit submitted inputs.
 
 ### Start the frontend
 
@@ -209,6 +245,8 @@ FastAPI-to-PostgreSQL configuration, session management, a database readiness ro
 - Alembic migrations are applied explicitly and are not run automatically at API startup.
 - FastAPI uses request-scoped SQLAlchemy sessions; services own transaction boundaries through `transaction_scope`.
 - Current integration tests passed against an isolated PostgreSQL 17.11 instance. The pre-existing persistent Compose volume needs a matching `.env` database credential before connecting from the host.
+- Phase 3 implements registration, login, current-user lookup, and owner-scoped project create/list/get/PATCH/delete routes. Access tokens use HS256 and the existing `access_token_minutes` setting; refresh tokens and authentication integrations remain future work.
+- Phase 3 verification: the complete backend suite passed 32 tests against a disposable PostgreSQL 17 database; `alembic upgrade head`, `alembic check`, Python compilation, and both health endpoints passed. No Phase 3 migration was needed because the existing user/project schema already supports these routes.
 - The packing engine will remain deterministic heuristic code.
 - AI will only advise using computed results in a later phase; it must not invent package coordinates or utilization metrics.
 - Never put secrets in frontend variables or commit a real `.env` file.

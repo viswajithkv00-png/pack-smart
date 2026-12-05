@@ -1,6 +1,6 @@
 from collections.abc import Generator
-from contextlib import contextmanager
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -24,10 +24,11 @@ def transaction_scope() -> Iterator[Session]:
 
 
 def get_db_session() -> Generator[Session, None, None]:
-    """Yield one request-scoped session and roll it back if request work fails."""
+    """Commit one successful request transaction and roll back any failed request."""
     with SessionLocal() as session:
         try:
             yield session
+            session.commit()
         except Exception:
             session.rollback()
             raise

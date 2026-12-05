@@ -9,14 +9,14 @@ PackSmart/
 │   │   ├── versions/
 │   │   └── env.py
 │   ├── app/
-│   │   ├── api/v1/endpoints/     # Thin versioned HTTP adapters (future)
+│   │   ├── api/v1/endpoints/     # Implemented auth/project HTTP adapters
 │   │   ├── algorithms/           # Pure deterministic packing domain (Phase 5)
-│   │   ├── core/                 # Environment configuration/shared primitives
+│   │   ├── core/                 # Configuration, security utilities, bearer auth
 │   │   ├── database/             # Declarative base, engine, session lifecycle
 │   │   ├── models/               # SQLAlchemy source and run-snapshot mappings
 │   │   ├── repositories/         # Focused persistence queries (future)
-│   │   ├── schemas/              # Pydantic request/response contracts (future)
-│   │   ├── services/             # Transactions/use cases (future)
+│   │   ├── schemas/              # Pydantic auth/user/project contracts
+│   │   ├── services/             # Authentication and owner-scoped project use cases
 │   │   └── main.py               # FastAPI composition and health routes
 │   ├── tests/                    # Unit and PostgreSQL integration tests
 │   ├── .python-version
@@ -50,15 +50,16 @@ PackSmart/
 ### Backend
 
 - `app/api/v1/endpoints`: translates HTTP requests and responses; no direct packing logic.
-- `app/core`: typed settings, error handling, future auth primitives.
+- `app/core`: typed settings, Argon2id/JWT utilities, and bearer-user dependency.
 - `app/database`: engine, `Session` factory/dependency, metadata base.
 - `app/models`: SQLAlchemy 2.x table mappings and relational constraints.
 - `app/repositories`: database queries isolated from route code; add when use cases need them.
-- `app/schemas`: Pydantic boundary contracts distinct from ORM models.
-- `app/services`: ownership, transaction, and orchestration logic.
+- `app/schemas`: Pydantic auth/project request and response contracts distinct from ORM models.
+- `app/services`: registration/login rules and owner-scoped project operations.
 - `app/algorithms`: pure package contracts and independent deterministic strategies.
 - `alembic`: schema history; migrations are explicit, reviewed, and never run automatically on API startup.
-- `tests`: unit tests plus integration tests that require a configured PostgreSQL database.
+- `tests`: unit/API integration tests using HTTPX2 TestClient and PostgreSQL transactions.
+- `requirements-dev.txt`: test-only dependencies, including the Starlette TestClient transport.
 
 ### Frontend
 

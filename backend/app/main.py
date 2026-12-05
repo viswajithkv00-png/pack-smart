@@ -1,10 +1,12 @@
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 
+from app.api.v1.router import router as api_v1_router
 from app.core.config import settings
 from app.database.session import get_db_session
 
@@ -22,6 +24,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(api_v1_router, prefix="/api/v1")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Return validation locations/messages without echoing submitted values."""
+    safe_errors = [
+        {key: value for key, value in error.items() if key not in {"input", "ctx"}}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
+
 
 @app.get("/api/v1/health", tags=["health"])
 def health_check() -> dict[str, str]:
@@ -35,6 +49,7 @@ def database_health_check(session: Session = Depends(get_db_session)) -> dict[st
     try:
         session.execute(text("SELECT 1"))
     except SQLAlchemyError:
+        session.rollback()
         return JSONResponse(
             status_code=503,
             content={"status": "unavailable", "service": "packsmart-api", "database": "unavailable"},

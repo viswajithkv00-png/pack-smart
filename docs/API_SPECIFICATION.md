@@ -1,27 +1,16 @@
-# PackSmart API Specification (Planned)
+# PackSmart API Specification
 
 ## Conventions
 
 - Base path: `/api/v1`; JSON request and response bodies unless noted.
 - UUIDs use canonical string representation. Dimensions are positive decimal values with an explicit unit (`mm`, `cm`, `m`, `in`).
-- Future protected routes require `Authorization: Bearer <access-token>`. Resource lookup is always owner-scoped.
-- List endpoints use `limit` (default 50, maximum 100) and opaque `cursor` pagination.
-- The examples describe contracts only. Phase 2 implements only process/database health checks; these business routes are not implemented.
+- Phase 3 authentication and project endpoints are implemented; container, package, packing, metrics, and advisor sections remain planned contracts.
+- Protected Phase 3 routes require `Authorization: Bearer <access-token>`. Project lookup is always owner-scoped.
+- Project listing currently returns the authenticated user's project array; pagination is deferred.
 
 ## Common error response
 
-```json
-{
-  "error": {
-    "code": "validation_error",
-    "message": "Request validation failed.",
-    "details": [{"field": "length", "issue": "must be greater than zero"}],
-    "request_id": "f2f0e09b-9e10-4a96-8b66-3d2cab36fc22"
-  }
-}
-```
-
-`details` may be empty. Never return SQL text, connection strings, password hashes, or provider secrets.
+Implemented HTTP errors use FastAPI's `{"detail": "..."}` form. Validation errors use `{"detail": [{"type": "...", "loc": [...], "msg": "..."}]}`. Raw request values and exception context are omitted. Never return SQL text, connection strings, password hashes, passwords, JWTs in error details, or provider secrets.
 
 ## Error and status policy
 
@@ -33,7 +22,7 @@
 | `404` | Resource missing or not visible to this user |
 | `409` | Uniqueness or state conflict |
 | `422` | Field/schema validation failure |
-| `429` | Authentication or expensive operation rate limit |
+| `429` | Reserved for a future rate limiter; Phase 3 does not implement throttling |
 | `503` | Database, packing worker, or advisor unavailable |
 | `500` | Unexpected error with a request ID; no internal details |
 
@@ -41,70 +30,65 @@
 
 ### `POST /api/v1/auth/register`
 
-- Auth: public; rate-limited.
-- Body: `name` string 1–120 chars, `email` valid email up to 320 chars, `password` policy-validated string (minimum 12 chars; never echoed).
-- Success `201`: `{"user":{"id":"uuid","name":"Asha","email":"asha@example.test","created_at":"ISO-8601"}}`.
-- Errors: `409` normalized email already exists; `422` invalid fields; `429` rate limit.
-- Password is hashed with a slow password-hashing function before storage.
+- Implemented; public endpoint.
+- Body: `name` string of 1-120 characters, `email` valid email up to 320 characters, and `password` of 12-128 characters.
+- Name and email are trimmed; email is normalized to lowercase before lookup and storage.
+- Success `201`: `{"user":{"id":"uuid","name":"Asha","email":"asha@example.com","created_at":"ISO-8601"}}`.
+- Errors: `409` normalized email already exists; `422` invalid fields. Validation errors do not echo raw submitted values.
+- Passwords are stored as Argon2id hashes. Plaintext passwords and hashes are never returned.
 
 ### `POST /api/v1/auth/login`
 
-- Auth: public; rate-limited.
-- Body: `email`, `password` strings.
-- Success `200`: `{"access_token":"<opaque-or-signed-token>","token_type":"bearer","expires_in":900,"user":{"id":"uuid","name":"Asha","email":"asha@example.test"}}`; refresh credential is set only in a Secure, HttpOnly, SameSite cookie.
-- Errors: `401` generic invalid credentials; `422` malformed fields; `429` rate limit.
-
-### `POST /api/v1/auth/refresh`
-
-- Auth: valid refresh cookie; no refresh token in JSON body.
-- Body: empty.
-- Success `200`: same access-token response shape; rotates refresh cookie.
-- Errors: `401` missing/expired/revoked refresh credential; `429` rate limit.
+- Implemented; public endpoint.
+- Body: `email` valid email up to 320 characters and `password` up to 128 characters. Email normalization matches registration.
+- Success `200`: `{"access_token":"<signed-jwt>","token_type":"bearer","expires_in":900,"user":{"id":"uuid","name":"Asha","email":"asha@example.com","created_at":"ISO-8601"}}`.
+- The access token uses HS256 and contains `sub` (user UUID), `iat`, and `exp`. Expiration is controlled by the existing `access_token_minutes` setting (15 minutes by default). Decoding explicitly allows HS256 only.
+- Errors: `401` uses the same generic message for unknown email and incorrect password; `422` malformed fields; `503` secure token configuration unavailable.
 
 ### `GET /api/v1/auth/me`
 
-- Auth: bearer access token.
-- Parameters/body: none.
-- Success `200`: `{"id":"uuid","name":"Asha","email":"asha@example.test","created_at":"ISO-8601"}`.
-- Errors: `401` invalid token.
+- Implemented; requires a valid bearer access token and an existing user.
+- Success `200`: `{"id":"uuid","name":"Asha","email":"asha@example.com","created_at":"ISO-8601"}`.
+- Errors: `401` for missing, malformed, invalid, expired, incomplete-claim, or unknown-user tokens.
+
+No refresh-token endpoint, refresh cookie, OAuth, or social login is implemented in Phase 3.
 
 ## Projects
 
 ### `GET /api/v1/projects`
 
-- Auth: bearer.
-- Query: optional `status=active|archived`, `limit` 1–100, `cursor`.
-- Success `200`: `{"items":[{"id":"uuid","project_name":"Warehouse A","description":null,"status":"active","created_at":"ISO-8601","updated_at":"ISO-8601"}],"next_cursor":null}`.
-- Errors: `401`, `422` invalid query.
+- Implemented; requires bearer authentication.
+- Returns a JSON array containing only projects owned by the authenticated user.
+- Success `200`: `[{"id":"uuid","project_name":"Warehouse A","description":null,"status":"active","created_at":"ISO-8601","updated_at":"ISO-8601"}]`.
+- Errors: `401` unauthenticated.
 
 ### `POST /api/v1/projects`
 
-- Auth: bearer.
-- Body: `project_name` 1–160 chars, optional `description` up to 4,000 chars.
-- Success `201`: project resource with UUID and timestamps.
+- Implemented; requires bearer authentication.
+- Body: `project_name` string of 1-160 characters; optional `description` up to 4,000 characters. Unknown fields, including `user_id`, are rejected.
+- Success `201`: project resource with UUID, owner-private fields omitted, and timestamps.
 - Errors: `401`, `422` invalid fields.
 
 ### `GET /api/v1/projects/{project_id}`
 
-- Auth: bearer; UUID path parameter; owner-scoped.
-- Body/query: none.
-- Success `200`: project resource, container definitions, and package definitions (paged when needed).
-- Errors: `401`, `404` missing/non-owned project, `422` malformed UUID.
+- Implemented; requires bearer authentication and a UUID path parameter.
+- Returns the project resource only.
+- Errors: `401`, `404` if missing or not owned by the caller, `422` malformed UUID.
 
-### `PUT /api/v1/projects/{project_id}`
+### `PATCH /api/v1/projects/{project_id}`
 
-- Auth: bearer; UUID path parameter.
-- Body: one or more of `project_name`, `description`, `status`; unknown fields rejected. Status transition limited to active/archived.
+- Implemented; requires bearer authentication and a UUID path parameter.
+- Body must contain at least one of `project_name`, `description`, or `status`. Unknown fields are rejected. `description` may be set to `null`; project name and status may not be null. Status is `active` or `archived`.
 - Success `200`: updated project resource.
-- Errors: `401`, `404`, `409` invalid state transition, `422` invalid fields/empty patch.
+- Errors: `401`, `404` if missing or not owned by the caller, `422` invalid or empty patch.
 
 ### `DELETE /api/v1/projects/{project_id}`
 
-- Auth: bearer; UUID path parameter.
-- Body: none.
-- Success `204`: no body. Editable definitions are removed; historical packing-run snapshots remain and source links become null.
-- Errors: `401`, `404`, `409` if an explicit retention policy blocks deletion.
+- Implemented; requires bearer authentication and a UUID path parameter.
+- Success `204`: no body. Editable definitions cascade with the project; packing run history and snapshots are preserved under the existing foreign-key policies.
+- Errors: `401`, `404` if missing or not owned by the caller.
 
+Project create/list/read/update/delete derive ownership from the authenticated user's verified token identity. A client-supplied user ID is never trusted. IDs belonging to another user return the same `404` as missing resources.
 ## Containers
 
 ### `GET /api/v1/projects/{project_id}/containers`
@@ -201,7 +185,7 @@
 - Success `200`: `{"recommended_strategy":"first_fit_decreasing","explanation":"...","compared_runs":[{"run_id":"uuid","utilization_percentage":"74.20","unplaced_count":0}]}`. Recommendation must identify an available computed run; metrics are copied from persisted engine output.
 - Errors: `401`, `404`, `409` incomplete run, `422` invalid comparison set, `503` advisor unavailable. Existing results remain accessible if AI is unavailable.
 
-## Health endpoints in Phase 2
+## Health endpoints
 
 ### `GET /api/v1/health`
 
