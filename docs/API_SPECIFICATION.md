@@ -4,7 +4,7 @@
 
 - Base path: `/api/v1`; JSON request and response bodies unless noted.
 - UUIDs use canonical string representation. Dimensions are positive decimal values with an explicit unit (`mm`, `cm`, `m`, `in`).
-- Phase 3 authentication/project and Phase 4 container/package endpoints are implemented; packing, metrics, and advisor sections remain planned contracts.
+- Phase 3 authentication/project, Phase 4 container/package, and the synchronous Phase 5 packing-run endpoint are implemented. Visualization, metrics, and advisor sections remain outside the current implementation.
 - Protected Phase 3 and Phase 4 routes require `Authorization: Bearer <access-token>`. Nested resources are always owner- and project-scoped.
 - Project listing currently returns the authenticated user's project array; pagination is deferred.
 
@@ -162,30 +162,46 @@ Each resource response includes its original `length`, `width`, `height`, and `u
 
 ### `POST /api/v1/projects/{project_id}/packing-runs`
 
-- Auth: bearer; owner-scoped project UUID.
-- Body: `container_id` UUID; `strategy` enum from available deterministic strategies; optional strategy `configuration` object with documented keys; optional `container_count_limit` positive integer.
-- Success `202` for queued or `201` for synchronous completion: `{"id":"uuid","status":"completed","algorithm_name":"first_fit_decreasing","algorithm_version":"1.0","total_package_instances":12,"containers_used":2,"metrics":{"utilization_percentage":"74.20","unused_volume":"123456.000"}}`.
-- Validation: all input dimensions/quantities positive; strategy available; configuration schema-valid; user owns project/container. Persist immutable input and strategy snapshot before returning.
-- Errors: `401`, `404`, `422` invalid input/strategy, `503` engine/worker unavailable.
+- Implemented; requires a bearer token and a project owned by the authenticated user.
+- Body selects source definitions and one strategy:
 
-### `GET /api/v1/packing-runs/{run_id}`
+```json
+{
+  "container_definition_ids": ["<container-uuid>"],
+  "package_definition_ids": ["<package-uuid>"],
+  "strategy": "first_fit_decreasing",
+  "configuration": {}
+}
+```
 
-- Auth: bearer; UUID path parameter; ownership inherited from run/project, with snapshots still retrievable after source deletion.
-- Success `200`: run status, strategy/version/config summary, snapshot project/container names, counts, metrics if complete.
-- Errors: `401`, `404`, `422` malformed UUID.
+- Supported strategies: `first_fit_decreasing`, `best_fit_decreasing`, `largest_volume_first`, and `space_aware`. Configuration must currently be empty.
+- Every selected definition must belong to the requested project. Duplicate IDs are rejected. Physical expansion is limited to 1,000 package instances and 50 container instances. A null `quantity_available` means one physical container.
+- Source-unit conversion is exact. Because placement columns store millimeters as `Numeric(12, 3)`, a converted dimension/coordinate precision beyond three fractional millimeter places is rejected rather than silently rounded.
+- Success `201` returns a completed run with physical container summaries, placed instances with millimeter coordinates/dimensions and orientation, separately listed unplaced items with reason, weight summaries, and `validation: "passed"`. No utilization metrics are produced in Phase 5.
+- Package and container dimensions are independently converted from their declared units to canonical millimeters before the engine sees them. Source values and units are preserved in run snapshots. Package/container weights are interpreted as kilograms; a missing package weight is unknown and cannot yield a passed payload check.
+- Weight status is `passed` only when all placed package weights are known and within any configured payload limit; it is `unknown` if a placed weight is missing, with known subtotal separate and actual total null. Known overweight candidates are left unplaced. `CAPACITY_EXHAUSTED` requires exhausted physical instances plus an item that fits an empty container of an available type; an item that is too large or otherwise not placed by the heuristic is `HEURISTIC_PLACEMENT_FAILED`.
+- Errors: `401` unauthenticated; `404` missing/non-owned project; `422` invalid source selection, request bounds, or engine input.
 
-### `GET /api/v1/packing-runs/{run_id}/placements`
+Example response shape:
 
-- Auth: bearer; UUID path parameter; optional `container_index`, `limit`, and `cursor`.
-- Success `200`: `{"items":[{"package_name":"Carton A","item_index":0,"container_index":0,"position":{"x":"0.000","y":"0.000","z":"0.000"},"oriented_dimensions":{"length":"20.000","width":"15.000","height":"10.000"},"rotation_type":"XYZ"}],"next_cursor":null,"coordinate_system":{"x":"length","y":"width","z":"height"}}`.
-- Unplaced instances are returned from a separate run-items/unplaced section or endpoint, never as placements.
-- Errors: `401`, `404`, `422` invalid filters.
+```json
+{
+  "id": "<run-uuid>",
+  "status": "completed",
+  "strategy": "first_fit_decreasing",
+  "total_package_instances": 1,
+  "containers_used": 1,
+  "execution_duration_ms": 1,
+  "containers": [{"container_index": 0, "container_name": "Pallet", "placed_count": 1, "known_weight_total_kg": "1.000", "actual_weight_total_kg": "1.000", "weight_validation_status": "passed"}],
+  "placements": [{"item_index": 0, "package_name": "Carton A", "container_index": 0, "container_name": "Pallet", "x_mm": "0", "y_mm": "0", "z_mm": "0", "oriented_dimensions_mm": {"length": "200", "width": "150", "height": "100"}, "orientation": "XYZ"}],
+  "unplaced_packages": [],
+  "validation": "passed"
+}
+```
 
-### `GET /api/v1/packing-runs/{run_id}/metrics`
+The run, physical snapshots, placements, and unplaced reasons are written atomically in one transaction. Existing source-reference `ON DELETE SET NULL` behavior preserves the snapshots. The engine is deterministic but heuristic and does not guarantee an optimal arrangement.
 
-- Auth: bearer; UUID path parameter.
-- Success `200`: run totals and per-container computed volume, occupied volume, unused volume, utilization percentage, placed/unplaced counts, and optional weight use.
-- Errors: `401`, `404`, `409` run result not complete.
+Run retrieval/list endpoints, separate placement pagination, utilization metrics, and AI advisor APIs are not implemented yet.
 
 ## AI advisor
 

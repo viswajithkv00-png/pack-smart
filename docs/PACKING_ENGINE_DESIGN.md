@@ -1,134 +1,72 @@
 # PackSmart Packing Engine Design
 
-## Scope
+## Scope and boundaries
 
-The packing engine is a pure Python domain module. It will eventually calculate positions/orientations and return the same result for the same canonical input, strategy version, and configuration. It does not guarantee globally optimal packing. Phase 2 documents its boundary only; it implements no strategy or geometry routine.
+Phase 5 implements a deterministic heuristic engine in `backend/app/packing`. The engine uses immutable dataclasses and `Decimal` values, and imports no FastAPI, SQLAlchemy, database, or application configuration modules. The service converts normalized source definitions into engine values, validates the result independently, and persists the run and all snapshots/results in the request transaction.
 
-## Dependency boundary
+The heuristics are deterministic for identical inputs and strategy version. They do not prove geometric impossibility, global optimality, or maximum utilization. Phase 5 does not implement visualization, utilization metrics, strategy comparisons, or AI recommendations.
 
-The engine may import Python standard-library types and PackSmart engine contract modules. It must not import FastAPI, SQLAlchemy, database sessions, settings, or provider SDKs. Services convert database definitions to immutable engine inputs and persist validated output in one SQLAlchemy transaction.
+## Inputs, limits, and normalization
 
-## Input contract
+- The API converts every source dimension to canonical millimeters with `app.core.units.to_millimeters` before creating engine inputs. Container and package source units may differ; the engine receives millimeters only.
+- Source dimensions and units remain unchanged in `RunContainer`, `RunItem`, and the run's immutable JSON input snapshot. Snapshot entries also record their canonical millimeter values.
+- Package and container weights are kilograms. A missing package weight is unknown, never zero.
+- Lower numeric priority is higher priority; null priority sorts last. All strategies order by `(priority nullness, ascending priority, descending volume, stable item index, stable instance ID)`.
+- `quantity_available = null` expands to exactly one container instance.
+- A request accepts at most 1,000 physical package instances and 50 physical container instances. The API and pure engine both enforce the bounds.
+- Each physical item gets a stable source-ID/index instance identifier and a zero-based run-local index.
+- Strategy configuration is currently an empty object. Unsupported keys are rejected rather than ignored.
+- Existing placement columns use `Numeric(12, 3)` millimeters. An exact source-unit conversion that produces more than three fractional millimeter places is rejected before the run is created; values are never rounded to fit the current schema.
 
-Future immutable types:
+## Geometry and orientations
 
-```python
-@dataclass(frozen=True)
-class Dimension3D:
-    length: Decimal
-    width: Decimal
-    height: Decimal
-    unit: str
+Coordinates are millimeters with X along container length, Y along width, and Z along height. The origin is the minimum corner of the container (bottom-front-left). A placement stores its physical item/container index, XYZ coordinates, oriented dimensions, and axis permutation.
 
-@dataclass(frozen=True)
-class PackageTypeInput:
-    source_id: UUID
-    name: str
-    dimensions: Dimension3D
-    quantity: int
-    allow_rotation: bool
-    weight: Decimal | None = None
-    priority: int | None = None
+The six supported permutations are `XYZ`, `XZY`, `YXZ`, `YZX`, `ZXY`, and `ZYX`. Equal resulting dimension triples are deduplicated in that order. Rotation-disabled packages use only `XYZ`. Face, edge, and corner contact are allowed; only positive-volume overlap is a collision. All comparisons use exact Decimal arithmetic without a collision tolerance.
 
-@dataclass(frozen=True)
-class PackingInput:
-    container: Dimension3D
-    package_types: tuple[PackageTypeInput, ...]
-    strategy_name: str
-    strategy_version: str
-    configuration: Mapping[str, object]
-    container_count_limit: int | None = None
-```
+## Free-space representation
 
-Validate positive finite dimensions and quantity, supported unit, optional positive weight, nonnegative priority, and strategy configuration before calculation. Inputs may specify different supported units: never assume package and container units match. Convert every package and container dimension to one documented canonical unit before any geometric calculation. Preserve each declared input unit in snapshots and identify the canonical unit used in results.
+Each container starts with one free-space box. After a candidate placement, intersected maximal free-space boxes are split into up to six axis-aligned regions around the item. The resulting boxes can overlap one another, as maximal empty rectangles do. Invalid boxes, exact duplicates, and boxes fully contained in another are removed in a stable order. Candidate anchors are the lower corner of each free-space box. Every candidate is also checked against all actual placed boxes, so overlapping free-space records cannot authorize a duplicate or colliding placement. The final independent validator is authoritative.
 
-The Phase 4 source API uses `app.core.units` for exact `Decimal` conversion to millimeters: `mm` × 1, `cm` × 10, `m` × 1000, and `in` × 25.4. It preserves source dimensions and units in PostgreSQL and exposes derived millimeter dimensions in API responses. The engine must consume canonical millimeters and must never compare source dimensions from different units directly. Source values are limited to the existing `Numeric(12, 3)` range: positive, finite, at most three meaningful fractional places, and no greater than `999999999.999`. No rounding is used to make invalid source values acceptable.
+## Strategies and tie-breaking
 
-## Coordinate and orientation convention
+All strategies first use the shared priority/volume/stable-instance package order. Feasible candidates are generated in container-index, free-space coordinate, and orientation order.
 
-- X is container length.
-- Y is container width.
-- Z is container height.
-- Package origin coordinates identify its minimum corner.
-- The placement stores oriented length/width/height and rotation permutation.
-- Allowed rotation permutations are `XYZ`, `XZY`, `YXZ`, `YZX`, `ZXY`, and `ZYX`; when rotation is disallowed, only `XYZ` is valid.
-- Future package handling may add a set of permitted orientations; never assume all six rotations when the input forbids rotation.
+| Strategy | Candidate selection |
+| --- | --- |
+| `first_fit_decreasing` | First candidate in the stable generation order. |
+| `best_fit_decreasing` | Minimize candidate free-box volume minus item volume, then sorted per-axis slack, container index, free-space coordinates, and orientation. This is a local heuristic because maximal free boxes may overlap. |
+| `largest_volume_first` | Choose the largest-volume physical container that has any feasible candidate; then prefer its earliest free-space/orientation candidate. This differs from FFD's first-container choice. |
+| `space_aware` | Minimize the number of resulting regions that cannot fit any remaining package orientation; then maximize the largest usable remaining region; then minimize region count and use stable container/coordinate/orientation ties. |
 
-## Output contract
+These scores are heuristics only and make no optimality guarantee.
 
-```python
-@dataclass(frozen=True)
-class PlacementResult:
-    item_index: int
-    container_index: int
-    position_x: Decimal
-    position_y: Decimal
-    position_z: Decimal
-    placed_length: Decimal
-    placed_width: Decimal
-    placed_height: Decimal
-    rotation_type: str
+## Weight and unplaced policies
 
-@dataclass(frozen=True)
-class UnplacedResult:
-    item_index: int
-    reason: str
+Known package weights accumulate against each container's optional maximum payload. A known package is rejected when adding it would exceed that limit. Unknown-weight packages may still be placed, including in capped containers, but make that container's status `unknown`; actual total payload is then null, while known subtotal remains available. A complete known set within the limit has status `passed`. The engine does not claim unknown weight as zero. `failed` is reserved for a detected violation and is rejected by result validation.
 
-@dataclass(frozen=True)
-class PackingResult:
-    placements: tuple[PlacementResult, ...]
-    unplaced: tuple[UnplacedResult, ...]
-    containers_used: int
-    metrics: Mapping[str, Decimal | int]
-    strategy_name: str
-    strategy_version: str
-```
+Each physical package is either placed once or returned with one reason:
 
-Results identify each expanded physical package instance by stable run-local index. The persistence layer creates one `RunItem` per instance and creates a `Placement` only for a successful instance. Every unplaced instance has a nonempty reason and no placement row.
+- `WEIGHT_LIMIT_EXCEEDED`: geometric candidates exist, and every candidate is blocked because its known cumulative payload would exceed that container's limit.
+- `CAPACITY_EXHAUSTED`: no geometric candidate remains in the current arrangement; the package fits at least one physical container in an allowed orientation; and every compatible physical container is proven full. The engine tracks occupied volume from placed oriented dimensions using `Decimal` and compares it exactly with each compatible container's internal volume. Containers that cannot fit the package are excluded. A used or partially occupied container is not evidence of exhaustion.
+- `HEURISTIC_PLACEMENT_FAILED`: the selected heuristic did not find a feasible placement and the full-volume proof is not satisfied. This includes unused or partially occupied compatible containers and does not prove that no valid arrangement exists.
 
-## Strategy interface
+The full-volume condition is a conservative sufficient proof. It does not discover every geometrically impossible case: a compatible container can have unused volume that is fragmented or shaped so the package cannot fit. In such cases, the result remains `HEURISTIC_PLACEMENT_FAILED` because the heuristic does not prove impossibility. The independent result validator recomputes each container's occupied volume from submitted placement dimensions; it does not trust engine counters or summaries when accepting `CAPACITY_EXHAUSTED`.
 
-Future interface:
+Unplaced items are persisted as `RunItem` records with `unplaced_reason`; they have no placement row.
 
-```python
-class PackingStrategy(Protocol):
-    name: str
-    version: str
+## Independent result validation
 
-    def pack(self, request: PackingInput) -> PackingResult: ...
-```
+Before persistence, validation rechecks strategy/run identity, unique input IDs, exact one-time package accounting, valid container/item references and indices, allowed orientation-to-dimension mappings, positive finite dimensions, nonnegative finite coordinates, bounds, pairwise collision freedom, weight limits, capacity-exhaustion full-volume evidence, and per-container counts and weight summaries. A validation error aborts the whole persistence transaction.
 
-Strategy registry resolves a validated strategy name/version. Initial candidates are First Fit Decreasing, Best Fit Decreasing, Bottom-Left, and layer-based placement. Each has deterministic ordering/tie-break rules; comparison runs receive the same immutable input snapshot.
+The validator proves the listed geometric and accounting invariants for the returned layout. It does not prove that a heuristic found the best layout or that an unplaced item is impossible to place.
 
-## Geometry validation
+## API and persistence
 
-Before persistence, a shared engine validator must check:
+`POST /api/v1/projects/{project_id}/packing-runs` requires a bearer token and owner-scoped project. Selected source definitions must belong to that project. A synchronous request creates one `PackingRun`, one `RunContainer` per expanded physical container, one `RunItem` per expanded physical package, and one `PackingPlacement` per placed item in the request's single transaction. Multi-source-container runs leave the singular run-level source-container reference/name snapshot null; each run container keeps its own source reference and snapshot. Source FKs retain their existing `SET NULL` behavior while snapshots remain intact.
 
-1. Coordinates are nonnegative.
-2. Every oriented dimension is positive.
-3. `x + length <= container.length`, `y + width <= container.width`, and `z + height <= container.height` with a documented decimal tolerance policy (prefer exact canonical decimal values).
-4. No two cuboids in one physical container intersect with positive volume; face/edge contact is allowed.
-5. Orientation is in the permitted set and matches the oriented dimensions.
-6. Each input instance appears exactly once among placed and unplaced results.
-7. Optional weight usage stays within the container limit when weight data is enabled.
+Coordinates and placed dimensions are canonical millimeters. Existing run snapshot dimension columns retain each source unit/value; the JSON input snapshot records both source and canonical values. No Phase 7 metric tables are populated and no schema migration was required.
 
-Volume alone never establishes physical fit. Invalid strategy output is rejected before database persistence and the transaction is rolled back.
+## Tests and current verification
 
-## Metrics
-
-- Container volume: `length * width * height` for each actual run container.
-- Occupied volume: sum of each successfully placed package's oriented volume (same as source volume under axis rotation).
-- Unused volume: `container_volume - occupied_volume`.
-- Utilization: `occupied_volume / container_volume * 100`, bounded to 0–100 after geometric validation.
-- Placed/unplaced counts: count of physical instances, not package types.
-- Containers used: count of run-container snapshots with at least one placement (unless the chosen strategy reports explicitly opened empty containers, which should not be persisted as used).
-
-The engine calculates metrics from its validated placements. The advisor can read these metrics but cannot revise them.
-
-## Persistence contract
-
-Within one transaction, the run service persists the `PackingRun` input/config snapshot, each `RunContainer`, each physical `RunItem`, one `Placement` per successful item, explicit unplaced reasons for the remaining items, and summary/per-container metrics. Source definition references use `SET NULL` on source deletion; copied names/dimensions/quantities and run results remain intact. Any validation or insert failure rolls back the entire run.
-
-## Deferred implementation
-
-Phase 5 will add tests for boundary checks, pairwise collision detection, all permitted rotations, reproducibility, weight constraints, physical fit, unplaced reasons, and metric calculations before shipping a heuristic.
+Pure engine tests cover geometry, boundary contact, rotations, free-space pruning, input expansion/limits, deterministic strategies, priority, weights, unplaced reasons, and invalid result accounting. PostgreSQL API tests cover snapshots, multi-container persistence, unknown/over-limit weights, owner isolation, source deletion, and rollback. Run commands and actual results are recorded in `PHASE_5_REPORT.md` after final verification.

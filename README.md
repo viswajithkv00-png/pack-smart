@@ -2,7 +2,7 @@
 
 **PackSmart – Interactive 3D Package Arrangement and Space Utilization System** is an MCA final-year project for planning package arrangements inside rectangular containers.
 
-This repository is being built one phase at a time. Phases 1–4 establish the frontend, API, PostgreSQL persistence, authentication, project management, and container/package definition APIs. Packing logic, 3D rendering, metrics workflows, and AI recommendations remain deferred.
+This repository is being built one phase at a time. Phases 1–5 establish the frontend, API, PostgreSQL persistence, authentication, project and source-definition APIs, and a deterministic packing engine with synchronous packing-run persistence. 3D rendering, utilization metrics, strategy comparisons, and AI recommendations remain deferred.
 
 ## Phase checklist
 
@@ -11,7 +11,7 @@ This repository is being built one phase at a time. Phases 1–4 establish the f
 - [x] Phase 2 – Architecture, normalized schema, SQLAlchemy models, Alembic migration, and PostgreSQL integration verification
 - [x] Phase 3 – Authentication and project management
 - [x] Phase 4 – Container and package management
-- [ ] Phase 5 – Packing algorithm engine
+- [x] Phase 5 – Deterministic packing engine, independent validation, and packing-run API
 - [ ] Phase 6 – Three-dimensional visualization
 - [ ] Phase 7 – Metrics and strategy comparison
 - [ ] Phase 8 – AI packing advisor
@@ -56,12 +56,13 @@ Versions below are pinned in the frontend package metadata/lockfile or backend r
 PackSmart/
 ├── backend/
 │   ├── app/
-│   │   ├── api/v1/endpoints/ (auth, projects, containers, packages)
+│   │   ├── api/v1/endpoints/ (auth, projects, containers, packages, packing_runs)
 │   │   ├── core/ (config, security, dependencies, units)
 │   │   ├── database/{base,session}.py
 │   │   ├── models/
-│   │   ├── schemas/ (auth, user, project, container, package)
-│   │   ├── services/ (auth, projects, containers, packages)
+│   │   ├── packing/ (pure Decimal engine, geometry, free space, validation, strategies)
+│   │   ├── schemas/ (auth, user, project, container, package, packing)
+│   │   ├── services/ (auth, projects, containers, packages, packing)
 │   │   └── main.py
 │   ├── alembic/
 │   │   ├── env.py
@@ -84,7 +85,8 @@ PackSmart/
 │   ├── API_SPECIFICATION.md
 │   ├── PACKING_ENGINE_DESIGN.md
 │   ├── PROJECT_STRUCTURE.md
-│   └── PHASE_2_REPORT.md
+│   ├── PHASE_2_REPORT.md
+│   └── PHASE_5_REPORT.md
 └── README.md
 ```
 
@@ -207,6 +209,14 @@ $package = Invoke-RestMethod -Method Post -Uri "$base/packages" -Headers $header
 Invoke-RestMethod -Method Patch -Uri "$base/containers/$($container.id)" -Headers $headers -ContentType 'application/json' -Body (@{ length = 110; width = 50; height = 30; unit = 'cm' } | ConvertTo-Json)
 ```
 
+### Packing runs (Phase 5)
+
+`POST /api/v1/projects/{project_id}/packing-runs` accepts selected container and package definition UUID arrays and one of `first_fit_decreasing`, `best_fit_decreasing`, `largest_volume_first`, or `space_aware`. Each physical package and container is expanded from its source quantity; `quantity_available: null` means one container. Requests are limited to 1,000 package instances and 50 container instances. The four deterministic heuristics return placements and separately identified unplaced instances; they do not guarantee an optimal arrangement.
+
+The engine receives all dimensions in canonical millimeters, while source values and units remain in historical snapshots. Package/container weights are interpreted as kilograms. Missing package weight is unknown: placement may still happen in a capped container, but its payload validation status is `unknown` and actual total weight is null. `CAPACITY_EXHAUSTED` is used only when all physical instances are used, no current free-space candidate remains, and the package fits an empty container of an available type; heuristic failure does not claim geometric impossibility. Every run and its physical snapshots, placements, and unplaced reasons are persisted atomically. This phase does not calculate utilization metrics or expose run-history/metrics endpoints.
+
+See [the API specification](docs/API_SPECIFICATION.md) and [packing engine design](docs/PACKING_ENGINE_DESIGN.md) for request/response details and strategy policies.
+
 ### Start the frontend
 
 Open another PowerShell terminal:
@@ -266,7 +276,7 @@ FastAPI-to-PostgreSQL configuration, session management, a database readiness ro
 - Phase 3 implements registration, login, current-user lookup, and owner-scoped project create/list/get/PATCH/delete routes. Access tokens use HS256 and the existing `access_token_minutes` setting; refresh tokens and authentication integrations remain future work.
 - Phase 3 verification: the complete backend suite passed 32 tests against a disposable PostgreSQL 17 database; `alembic upgrade head`, `alembic check`, Python compilation, and both health endpoints passed. No Phase 3 migration was needed because the existing user/project schema already supports these routes.
 - Phase 4 adds owner-scoped container/package CRUD, exact Decimal conversion to millimeters, strict `Numeric(12, 3)` input validation, and migration `20261205_03` rejecting NaN source dimensions and optional weights. The full backend suite passed 46 tests against a disposable PostgreSQL 17 database; a fresh migration reached `20261205_03 (head)`, `alembic check` detected no drift, and Python compilation passed. The persistent database was not used.
-- The packing engine will remain deterministic heuristic code.
+- Phase 5 adds a pure Decimal packing engine, four selectable deterministic heuristics, independent geometry/accounting/weight validation, and an owner-scoped synchronous packing-run endpoint. Source inputs are snapshotted and all run records are persisted in one transaction. The Phase 5 QA pass corrected unplaced-reason classification and verified the full backend suite: 101 tests against disposable PostgreSQL 17. A fresh migration and `alembic check` passed with no new migration/schema changes. Details are in `docs/PHASE_5_REPORT.md`.
 - AI will only advise using computed results in a later phase; it must not invent package coordinates or utilization metrics.
 - Never put secrets in frontend variables or commit a real `.env` file.
 - Complete and verify each development phase before proceeding to the next one.

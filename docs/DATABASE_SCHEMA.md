@@ -196,11 +196,11 @@ One row per physical container used by a run. `run_id` uses `ON DELETE CASCADE`;
 
 ### `run_items`
 
-One row per physical package instance, not one row per package type. `run_id` uses `ON DELETE CASCADE`; source package definition uses `ON DELETE SET NULL`. Name, source quantity, dimensions, optional weight/priority, and rotation permission are snapshots. PostgreSQL triggers reject updates to these snapshot fields while allowing source references to become `NULL` on deletion. `(run_id, item_index)` is unique; item index is zero-based and nonnegative. `unplaced_reason` is nonblank when present. PostgreSQL triggers prevent an item with an unplaced reason from having a placement, and prevent adding a reason to an already placed item. A completed run's requirement that every item is either placed or explicitly unplaced is a transaction/service invariant for the future run persistence service.
+One row per physical package instance, not one row per package type. `run_id` uses `ON DELETE CASCADE`; source package definition uses `ON DELETE SET NULL`. Name, source quantity, dimensions, optional weight/priority, and rotation permission are snapshots. PostgreSQL triggers reject updates to these snapshot fields while allowing source references to become `NULL` on deletion. `(run_id, item_index)` is unique; item index is zero-based and nonnegative. `unplaced_reason` is nonblank when present. PostgreSQL triggers prevent an item with an unplaced reason from having a placement, and prevent adding a reason to an already placed item. The Phase 5 transaction service records every item as placed or explicitly unplaced before the completed run commits.
 
 ### `placements`
 
-Only successfully placed run items receive a row. `run_id` is stored with both referenced IDs. Composite foreign keys require `(run_id, run_item_id)` to identify a run item and `(run_id, run_container_id)` to identify a run container, so PostgreSQL rejects cross-run placements. The composite references cascade when either parent row is deleted. `run_item_id` remains unique, allowing at most one placement per physical item. Coordinates are nonnegative; oriented dimensions are positive. Rotation is one of `XYZ`, `XZY`, `YXZ`, `YZX`, `ZXY`, `ZYX`, identifying which original package axes map to container X/Y/Z. Coordinates use X=container length, Y=container width, Z=container height. A service must also verify unit normalization, bounds, and collision rules before insertion.
+Only successfully placed run items receive a row. `run_id` is stored with both referenced IDs. Composite foreign keys require `(run_id, run_item_id)` to identify a run item and `(run_id, run_container_id)` to identify a run container, so PostgreSQL rejects cross-run placements. The composite references cascade when either parent row is deleted. `run_item_id` remains unique, allowing at most one placement per physical item. Coordinates are nonnegative; oriented dimensions are positive. Rotation is one of `XYZ`, `XZY`, `YXZ`, `YZX`, `ZXY`, `ZYX`, identifying which original package axes map to container X/Y/Z. Coordinates use canonical millimeters with X=container length, Y=container width, Z=container height. The Phase 5 service normalizes units before engine execution and independently validates bounds and collisions before insertion.
 
 ### `packing_metrics` and `container_metrics`
 
@@ -218,7 +218,7 @@ Future AI explanations reference a run with `ON DELETE CASCADE`. Store strategy 
 - Source definition references from run containers/items become `NULL`; all dimension/name/quantity snapshots remain.
 - Deleting a run cascades its containers, run items, placements, metrics, and advisor reports.
 - Database-level run-item deletion cascades its placement.
-- Application-level run creation persists a run, all snapshots, placements, and metrics in a single transaction. Any failure rolls back the complete run.
+- Phase 5 run creation persists a run, all snapshots, placements, and unplaced reasons in a single transaction. Any failure rolls back the complete run. Phase 5 does not populate the existing metrics tables.
 
 ## Source dimension storage and unit conversion
 
@@ -236,4 +236,4 @@ The placement foreign keys are composite: `(run_id, run_item_id)` references `(r
 
 ## Migration history
 
-The initial Phase 2 migration created the normalized source and run-snapshot schema. Phase 2.1 added same-run placement foreign keys. Phase 4 migration `20261205_03` rejects non-finite source dimensions and optional weights; it adds no columns or tables. Run/result tables exist before their APIs and engine so historical semantics are explicit. No database trigger validates 3D overlap; a future deterministic engine and transaction service must validate geometry before persistence.
+The initial Phase 2 migration created the normalized source and run-snapshot schema. Phase 2.1 added same-run placement foreign keys. Phase 4 migration `20261205_03` rejects non-finite source dimensions and optional weights; it adds no columns or tables. Phase 5 uses the existing schema and introduces no migration. No database trigger validates 3D overlap; the Phase 5 engine validates geometry before persistence.
