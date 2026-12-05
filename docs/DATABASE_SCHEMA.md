@@ -220,14 +220,20 @@ Future AI explanations reference a run with `ON DELETE CASCADE`. Store strategy 
 - Database-level run-item deletion cascades its placement.
 - Application-level run creation persists a run, all snapshots, placements, and metrics in a single transaction. Any failure rolls back the complete run.
 
+## Source dimension storage and unit conversion
+
+`container_definitions` and `package_definitions` preserve entered dimensions and the declared unit; canonical dimensions are not persisted. The Phase 4 API uses `app.core.units` and exact `Decimal` factors to derive millimeters (`mm` × 1, `cm` × 10, `m` × 1000, `in` × 25.4). Responses include `canonical_dimensions_mm` while retaining source values and units.
+
+Source dimensions and optional weights fit `Numeric(12, 3)`: values must be positive and finite, have no more than three meaningful fractional decimal places, and be at most `999999999.999`. Values are rejected instead of rounded. PostgreSQL 17 `numeric(12,3)` rejects infinities; migration `20261205_03` adds finite upper-bound checks to reject `NaN` for definition dimensions and optional weights. Existing positive-value checks remain authoritative for rejecting negative infinity.
+
 PostgreSQL triggers make run, run-container, and run-item input snapshot fields immutable after insertion. Placement/unplaced conflicts are rejected by database triggers regardless of whether the conflicting write is attempted through SQLAlchemy or direct SQL. Source-definition foreign keys remain nullable and can be cleared by their `ON DELETE SET NULL` actions without changing the snapshots.
 
 ## Indexes and constraints
 
-The models define UUID primary keys, named foreign keys/checks/unique constraints, positive dimension/quantity/weight checks, nonnegative coordinate/count/volume checks, bounded utilization, supported unit/status/rotation values, unique email, unique run/container and run/item indices, composite same-run placement foreign keys, and one placement/summary per owning record. Foreign-key lookup columns receive indexes where they support joins or scoped-list queries. Names use SQLAlchemy metadata naming conventions so Alembic migrations remain deterministic.
+The models define UUID primary keys, named foreign keys/checks/unique constraints, positive finite dimension/weight and positive quantity checks, nonnegative coordinate/count/volume checks, bounded utilization, supported unit/status/rotation values, unique email, unique run/container and run/item indices, composite same-run placement foreign keys, and one placement/summary per owning record. Foreign-key lookup columns receive indexes where they support joins or scoped-list queries. Names use SQLAlchemy metadata naming conventions so Alembic migrations remain deterministic.
 
 The placement foreign keys are composite: `(run_id, run_item_id)` references `(run_id, id)` on `run_items`, and `(run_id, run_container_id)` references `(run_id, id)` on `run_containers`. The paired unique constraints on each parent support these references in PostgreSQL and make cross-run placement impossible at the database layer.
 
-## Phase 2 note
+## Migration history
 
-All run/result tables are part of the initial schema even though the run API and engine arrive later. This makes history semantics explicit. No database trigger claims to validate 3D overlap; the deterministic engine and transaction service validate geometry before persistence.
+The initial Phase 2 migration created the normalized source and run-snapshot schema. Phase 2.1 added same-run placement foreign keys. Phase 4 migration `20261205_03` rejects non-finite source dimensions and optional weights; it adds no columns or tables. Run/result tables exist before their APIs and engine so historical semantics are explicit. No database trigger validates 3D overlap; a future deterministic engine and transaction service must validate geometry before persistence.

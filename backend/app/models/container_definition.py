@@ -21,8 +21,16 @@ class ContainerDefinition(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("length(trim(container_name)) > 0", name="container_name_nonempty"),
         CheckConstraint("length > 0 AND width > 0 AND height > 0", name="container_dimensions_positive"),
+        CheckConstraint(
+            "length < 'Infinity'::numeric AND width < 'Infinity'::numeric AND height < 'Infinity'::numeric",
+            name="container_dimensions_finite",
+        ),
         CheckConstraint("unit IN ('mm', 'cm', 'm', 'in')", name="container_unit_valid"),
         CheckConstraint("max_weight IS NULL OR max_weight > 0", name="container_max_weight_positive"),
+        CheckConstraint(
+            "max_weight IS NULL OR max_weight < 'Infinity'::numeric",
+            name="container_max_weight_finite",
+        ),
         CheckConstraint("quantity_available IS NULL OR quantity_available > 0", name="container_quantity_positive"),
         Index("ix_container_definitions_project", "project_id"),
     )

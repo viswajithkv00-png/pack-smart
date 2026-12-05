@@ -20,8 +20,16 @@ class PackageDefinition(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("length(trim(package_name)) > 0", name="package_name_nonempty"),
         CheckConstraint("length > 0 AND width > 0 AND height > 0", name="package_dimensions_positive"),
+        CheckConstraint(
+            "length < 'Infinity'::numeric AND width < 'Infinity'::numeric AND height < 'Infinity'::numeric",
+            name="package_dimensions_finite",
+        ),
         CheckConstraint("unit IN ('mm', 'cm', 'm', 'in')", name="package_unit_valid"),
         CheckConstraint("weight IS NULL OR weight > 0", name="package_weight_positive"),
+        CheckConstraint(
+            "weight IS NULL OR weight < 'Infinity'::numeric",
+            name="package_weight_finite",
+        ),
         CheckConstraint("quantity > 0", name="package_quantity_positive"),
         CheckConstraint("priority IS NULL OR priority >= 0", name="package_priority_nonnegative"),
         Index("ix_package_definitions_project", "project_id"),

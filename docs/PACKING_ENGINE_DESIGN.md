@@ -42,6 +42,8 @@ class PackingInput:
 
 Validate positive finite dimensions and quantity, supported unit, optional positive weight, nonnegative priority, and strategy configuration before calculation. Inputs may specify different supported units: never assume package and container units match. Convert every package and container dimension to one documented canonical unit before any geometric calculation. Preserve each declared input unit in snapshots and identify the canonical unit used in results.
 
+The Phase 4 source API uses `app.core.units` for exact `Decimal` conversion to millimeters: `mm` × 1, `cm` × 10, `m` × 1000, and `in` × 25.4. It preserves source dimensions and units in PostgreSQL and exposes derived millimeter dimensions in API responses. The engine must consume canonical millimeters and must never compare source dimensions from different units directly. Source values are limited to the existing `Numeric(12, 3)` range: positive, finite, at most three meaningful fractional places, and no greater than `999999999.999`. No rounding is used to make invalid source values acceptable.
+
 ## Coordinate and orientation convention
 
 - X is container length.

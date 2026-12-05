@@ -9,14 +9,14 @@ PackSmart/
 │   │   ├── versions/
 │   │   └── env.py
 │   ├── app/
-│   │   ├── api/v1/endpoints/     # Implemented auth/project HTTP adapters
+│   │   ├── api/v1/endpoints/     # Auth, project, container, and package HTTP adapters
 │   │   ├── algorithms/           # Pure deterministic packing domain (Phase 5)
-│   │   ├── core/                 # Configuration, security utilities, bearer auth
+│   │   ├── core/                 # Configuration, security, bearer auth, unit conversion
 │   │   ├── database/             # Declarative base, engine, session lifecycle
 │   │   ├── models/               # SQLAlchemy source and run-snapshot mappings
 │   │   ├── repositories/         # Focused persistence queries (future)
-│   │   ├── schemas/              # Pydantic auth/user/project contracts
-│   │   ├── services/             # Authentication and owner-scoped project use cases
+│   │   ├── schemas/              # Pydantic auth/user/project/container/package contracts
+│   │   ├── services/             # Authentication and owner-scoped resource operations
 │   │   └── main.py               # FastAPI composition and health routes
 │   ├── tests/                    # Unit and PostgreSQL integration tests
 │   ├── .python-version

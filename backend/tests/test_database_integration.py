@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import insert, inspect, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database.session import engine
@@ -295,6 +295,85 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 session.add(invalid_container)
                 with self.assertRaises(IntegrityError):
                     session.flush()
+            finally:
+                transaction.rollback()
+
+    def test_database_rejects_nonfinite_source_dimensions_and_weights(self) -> None:
+        with Session(engine) as session:
+            transaction = session.begin()
+            try:
+                user = User(
+                    name="Finite Constraint Test",
+                    email=f"finite-{uuid4()}@example.test",
+                    password_hash="not-a-real-password-hash",
+                )
+                project = Project(user=user, project_name="Finite constraint project")
+                session.add_all([user, project])
+                session.flush()
+
+                for invalid in (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")):
+                    with self.subTest(container_length=invalid):
+                        with self.assertRaises((DataError, IntegrityError)):
+                            with session.begin_nested():
+                                session.add(
+                                    ContainerDefinition(
+                                        project_id=project.id,
+                                        container_name="Invalid finite dimension",
+                                        length=invalid,
+                                        width=Decimal("10"),
+                                        height=Decimal("10"),
+                                        unit="mm",
+                                    )
+                                )
+                                session.flush()
+                    with self.subTest(package_length=invalid):
+                        with self.assertRaises((DataError, IntegrityError)):
+                            with session.begin_nested():
+                                session.add(
+                                    PackageDefinition(
+                                        project_id=project.id,
+                                        package_name="Invalid finite dimension",
+                                        length=invalid,
+                                        width=Decimal("10"),
+                                        height=Decimal("10"),
+                                        unit="mm",
+                                        quantity=1,
+                                    )
+                                )
+                                session.flush()
+
+                for invalid_weight in (Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")):
+                    with self.subTest(container_weight=invalid_weight):
+                        with self.assertRaises((DataError, IntegrityError)):
+                            with session.begin_nested():
+                                session.add(
+                                    ContainerDefinition(
+                                        project_id=project.id,
+                                        container_name="Invalid finite weight",
+                                        length=Decimal("10"),
+                                        width=Decimal("10"),
+                                        height=Decimal("10"),
+                                        unit="mm",
+                                        max_weight=invalid_weight,
+                                    )
+                                )
+                                session.flush()
+                    with self.subTest(package_weight=invalid_weight):
+                        with self.assertRaises((DataError, IntegrityError)):
+                            with session.begin_nested():
+                                session.add(
+                                    PackageDefinition(
+                                        project_id=project.id,
+                                        package_name="Invalid finite weight",
+                                        length=Decimal("10"),
+                                        width=Decimal("10"),
+                                        height=Decimal("10"),
+                                        unit="mm",
+                                        quantity=1,
+                                        weight=invalid_weight,
+                                    )
+                                )
+                                session.flush()
             finally:
                 transaction.rollback()
 

@@ -4,8 +4,8 @@
 
 - Base path: `/api/v1`; JSON request and response bodies unless noted.
 - UUIDs use canonical string representation. Dimensions are positive decimal values with an explicit unit (`mm`, `cm`, `m`, `in`).
-- Phase 3 authentication and project endpoints are implemented; container, package, packing, metrics, and advisor sections remain planned contracts.
-- Protected Phase 3 routes require `Authorization: Bearer <access-token>`. Project lookup is always owner-scoped.
+- Phase 3 authentication/project and Phase 4 container/package endpoints are implemented; packing, metrics, and advisor sections remain planned contracts.
+- Protected Phase 3 and Phase 4 routes require `Authorization: Bearer <access-token>`. Nested resources are always owner- and project-scoped.
 - Project listing currently returns the authenticated user's project array; pagination is deferred.
 
 ## Common error response
@@ -89,63 +89,74 @@ No refresh-token endpoint, refresh cookie, OAuth, or social login is implemented
 - Errors: `401`, `404` if missing or not owned by the caller.
 
 Project create/list/read/update/delete derive ownership from the authenticated user's verified token identity. A client-supplied user ID is never trusted. IDs belonging to another user return the same `404` as missing resources.
+## Measurement and validation rules
+
+- Supported dimension units are `mm`, `cm`, `m`, and `in`; the create default is `cm`.
+- The API stores and returns the submitted source dimensions and unit. Responses also include derived `canonical_dimensions_mm` values.
+- Conversion uses `1 mm = 1 mm`, `1 cm = 10 mm`, `1 m = 1000 mm`, and `1 in = 25.4 mm` with `Decimal` arithmetic and no rounding.
+- Source dimensions and optional weights must be positive finite decimals representable by `Numeric(12, 3)`: at most three meaningful fractional places and no value above `999999999.999`.
+- Package quantity is an integer from 1 through 2147483647. Optional container availability is null or a positive integer in that range. Optional priority is null or a nonnegative integer in that range.
+- Names are trimmed and must contain 1-160 characters. Fields absent from the existing models, such as description/category, are not accepted.
+
 ## Containers
+
+All container routes require bearer authentication and an existing project owned by the authenticated user. A container ID must also belong to the requested project. Inaccessible and missing projects/containers both return `404`; malformed UUIDs return `422`.
 
 ### `GET /api/v1/projects/{project_id}/containers`
 
-- Auth: bearer; owner-scoped project UUID; `limit`/`cursor` query.
-- Success `200`: `{"items":[{"id":"uuid","container_name":"Van 1","length":"120.000","width":"90.000","height":"100.000","unit":"cm","max_weight":null,"quantity_available":1}],"next_cursor":null}`.
-- Errors: `401`, `404`, `422` invalid pagination/UUID.
+- Success `200`: array of container resources (no pagination yet).
 
 ### `POST /api/v1/projects/{project_id}/containers`
 
-- Auth: bearer; owner-scoped project UUID.
-- Body: `container_name` 1–160 chars; positive decimal `length`, `width`, `height`; `unit`; optional positive `max_weight`; optional positive integer `quantity_available`.
-- Success `201`: container definition resource.
-- Errors: `401`, `404`, `422` nonpositive/invalid dimensions, unit, or quantity.
+- Body: `container_name`, `length`, `width`, `height`; optional `unit`, `max_weight`, and `quantity_available`.
+- Example: `{"container_name":"Pallet","length":100,"width":50,"height":30,"unit":"cm","max_weight":1200,"quantity_available":2}`.
+- Success `201`: created container resource.
 
-### `PUT /api/v1/containers/{container_id}`
+### `GET /api/v1/projects/{project_id}/containers/{container_id}`
 
-- Auth: bearer; UUID path parameter and owner-scoped parent check.
-- Body: nonempty patch of the create fields; changing unit requires all dimensions to be resubmitted together.
-- Success `200`: updated definition; old run snapshots remain unchanged.
-- Errors: `401`, `404`, `422` invalid dimensions/fields.
+- Success `200`: requested container resource.
 
-### `DELETE /api/v1/containers/{container_id}`
+### `PATCH /api/v1/projects/{project_id}/containers/{container_id}`
 
-- Auth: bearer; UUID path parameter and owner-scoped parent check.
-- Body: none.
-- Success `204`: definition removed; run snapshots retain copied data.
-- Errors: `401`, `404`.
+- Body must contain at least one known field. Omitted fields retain their values. Name, dimensions, and unit cannot be null; `max_weight` and `quantity_available` may be null to clear them.
+- If `unit` changes, all three dimensions must be supplied in the same PATCH so the new interpretation is explicit.
+- Example: `{"length":101.125,"max_weight":null}`.
+- Success `200`: updated container resource; historical snapshots are unchanged.
+
+### `DELETE /api/v1/projects/{project_id}/containers/{container_id}`
+
+- Success `204`: no body. The source definition is deleted and snapshot data remains.
 
 ## Packages
 
+All package routes require bearer authentication and an existing project owned by the authenticated user. A package ID must also belong to the requested project. Inaccessible and missing resources return `404`; malformed UUIDs return `422`.
+
 ### `GET /api/v1/projects/{project_id}/packages`
 
-- Auth: bearer; owner-scoped project UUID; `limit`/`cursor` query.
-- Success `200`: `{"items":[{"id":"uuid","package_name":"Carton A","length":"20.000","width":"15.000","height":"10.000","unit":"cm","weight":null,"quantity":4,"priority":null,"rotation_allowed":true}],"next_cursor":null}`.
-- Errors: `401`, `404`, `422` invalid pagination/UUID.
+- Success `200`: array of package resources (no pagination yet).
 
 ### `POST /api/v1/projects/{project_id}/packages`
 
-- Auth: bearer; owner-scoped project UUID.
-- Body: `package_name` 1–160 chars; positive decimal dimensions; `unit`; positive integer `quantity`; optional positive `weight`; optional nonnegative integer `priority`; boolean `rotation_allowed`.
-- Success `201`: package definition resource.
-- Errors: `401`, `404`, `422` invalid dimensions/quantity/rotation.
+- Body: `package_name`, `length`, `width`, `height`, and `quantity`; optional `unit`, `weight`, `priority`, and `rotation_allowed`.
+- Example: `{"package_name":"Carton A","length":20,"width":15,"height":10,"unit":"cm","quantity":4,"weight":1.25,"priority":0,"rotation_allowed":true}`.
+- Success `201`: created package resource.
 
-### `PUT /api/v1/packages/{package_id}`
+### `GET /api/v1/projects/{project_id}/packages/{package_id}`
 
-- Auth: bearer; UUID path parameter and owner-scoped parent check.
-- Body: nonempty patch of package fields; unit changes require all dimensions together.
-- Success `200`: updated definition; existing runs retain old dimensions/quantity snapshots.
-- Errors: `401`, `404`, `422` invalid patch.
+- Success `200`: requested package resource.
 
-### `DELETE /api/v1/packages/{package_id}`
+### `PATCH /api/v1/projects/{project_id}/packages/{package_id}`
 
-- Auth: bearer; UUID path parameter and owner-scoped parent check.
-- Body: none.
-- Success `204`: definition removed; run item source references become null, snapshots remain.
-- Errors: `401`, `404`.
+- Body must contain at least one known field. Omitted fields retain their values. Name, dimensions, unit, quantity, and rotation permission cannot be null; `weight` and `priority` may be null to clear them.
+- If `unit` changes, all three dimensions must be supplied in the same PATCH so the new interpretation is explicit.
+- Example: `{"quantity":8,"weight":null}`.
+- Success `200`: updated package resource; historical snapshots are unchanged.
+
+### `DELETE /api/v1/projects/{project_id}/packages/{package_id}`
+
+- Success `204`: no body. The source definition is deleted, snapshot source references become null, and snapshot values remain.
+
+Each resource response includes its original `length`, `width`, `height`, and `unit`, plus `canonical_dimensions_mm` with derived millimeter dimensions. The response does not replace or persist the source dimensions with converted values.
 
 ## Packing
 

@@ -2,22 +2,22 @@
 
 **PackSmart – Interactive 3D Package Arrangement and Space Utilization System** is an MCA final-year project for planning package arrangements inside rectangular containers.
 
-This repository is being built one phase at a time. Phases 1–3 establish the frontend, API, PostgreSQL persistence, authentication, and project-management foundation. Container/package APIs, packing logic, 3D rendering, metrics workflows, and AI recommendations remain deferred.
+This repository is being built one phase at a time. Phases 1–4 establish the frontend, API, PostgreSQL persistence, authentication, project management, and container/package definition APIs. Packing logic, 3D rendering, metrics workflows, and AI recommendations remain deferred.
 
 ## Phase checklist
 
 - [x] Phase 1 – Project initialization foundation
 - [x] Phase 1 – Verify frontend, backend, and PostgreSQL startup in the local environment
 - [x] Phase 2 – Architecture, normalized schema, SQLAlchemy models, Alembic migration, and PostgreSQL integration verification
-- [ ] Phase 3 – Authentication and project management
-- [ ] Phase 4 – Container and package management
+- [x] Phase 3 – Authentication and project management
+- [x] Phase 4 – Container and package management
 - [ ] Phase 5 – Packing algorithm engine
 - [ ] Phase 6 – Three-dimensional visualization
 - [ ] Phase 7 – Metrics and strategy comparison
 - [ ] Phase 8 – AI packing advisor
 - [ ] Phase 9 – Testing and finalization
 
-**Phase 1 verification note:** Frontend, backend, and PostgreSQL have each been started and tested independently. FastAPI has not yet been connected to PostgreSQL. Database integration is a future implementation task.
+**Phase 1 verification note:** Frontend, backend, and PostgreSQL startup were verified independently. Later phases added and tested FastAPI/PostgreSQL integration against disposable PostgreSQL databases. The persistent development database remains separate and was not used for destructive verification.
 
 ## Technology versions
 
@@ -56,12 +56,12 @@ Versions below are pinned in the frontend package metadata/lockfile or backend r
 PackSmart/
 ├── backend/
 │   ├── app/
-│   │   ├── api/v1/endpoints/ (auth, projects)
-│   │   ├── core/ (config, security, dependencies)
+│   │   ├── api/v1/endpoints/ (auth, projects, containers, packages)
+│   │   ├── core/ (config, security, dependencies, units)
 │   │   ├── database/{base,session}.py
 │   │   ├── models/
-│   │   ├── schemas/ (auth, user, project)
-│   │   ├── services/ (auth, projects)
+│   │   ├── schemas/ (auth, user, project, container, package)
+│   │   ├── services/ (auth, projects, containers, packages)
 │   │   └── main.py
 │   ├── alembic/
 │   │   ├── env.py
@@ -161,10 +161,11 @@ The health endpoint reports process liveness only. The database readiness route 
 
 ### Run backend integration checks
 
-With a PostgreSQL database configured by `DATABASE_URL` in the root `.env` and its schema migrated:
+With `DATABASE_URL` configured for a disposable PostgreSQL database in the root `.env` (or the environment) and never pointed at a database whose data must be preserved:
 
 ```powershell
 Set-Location 'D:\pack smart\backend'
+alembic upgrade head
 alembic current
 alembic check
 python -m unittest discover -s tests -v
@@ -188,6 +189,23 @@ Invoke-RestMethod -Method Patch -Uri "http://127.0.0.1:8000/api/v1/projects/$($p
 ```
 
 Project routes are `POST/GET /api/v1/projects`, `GET/PATCH/DELETE /api/v1/projects/{project_id}`. Missing and non-owned project IDs both return `404`. Registration returns `409` for duplicate normalized email; invalid credentials return the same generic `401` response. Validation errors omit submitted inputs.
+
+### Container and package API
+
+Phase 4 adds authenticated CRUD at `/api/v1/projects/{project_id}/containers` and `/api/v1/projects/{project_id}/packages`, with item routes ending in `/{container_id}` or `/{package_id}`. All operations verify project ownership and that nested resources belong to that project. Missing and inaccessible resources return `404`.
+
+Source dimensions and units are preserved. Supported units are `mm`, `cm`, `m`, and `in`; API responses also include `canonical_dimensions_mm`, derived with Decimal factors `1`, `10`, `1000`, and `25.4`. Stored dimensions and optional weights must be positive finite values representable by `Numeric(12, 3)` (up to `999999999.999`, at most three meaningful fractional places); invalid precision is rejected instead of rounded. Package quantity is a positive 32-bit integer. Container `quantity_available` is optional or a positive 32-bit integer.
+
+PATCH requires at least one known field. Omitted values stay unchanged. Nullable weights, priorities, and container availability can be cleared with `null`; required fields cannot. Changing a unit requires all three dimensions in the same PATCH. Source edits and deletion do not change historical run snapshots.
+
+Using the `$headers` and `$project` variables from the authentication example:
+
+```powershell
+$base = 'http://127.0.0.1:8000/api/v1/projects/' + $project.id
+$container = Invoke-RestMethod -Method Post -Uri "$base/containers" -Headers $headers -ContentType 'application/json' -Body (@{ container_name = 'Pallet'; length = 100; width = 50; height = 30; unit = 'cm'; quantity_available = 2 } | ConvertTo-Json)
+$package = Invoke-RestMethod -Method Post -Uri "$base/packages" -Headers $headers -ContentType 'application/json' -Body (@{ package_name = 'Carton A'; length = 20; width = 15; height = 10; unit = 'cm'; quantity = 4; rotation_allowed = $true } | ConvertTo-Json)
+Invoke-RestMethod -Method Patch -Uri "$base/containers/$($container.id)" -Headers $headers -ContentType 'application/json' -Body (@{ length = 110; width = 50; height = 30; unit = 'cm' } | ConvertTo-Json)
+```
 
 ### Start the frontend
 
@@ -243,10 +261,11 @@ FastAPI-to-PostgreSQL configuration, session management, a database readiness ro
 - API routes are versioned under `/api/v1` from the first endpoint.
 - `/api/v1/health` reports process liveness; `/api/v1/health/database` checks a real database connection.
 - Alembic migrations are applied explicitly and are not run automatically at API startup.
-- FastAPI uses request-scoped SQLAlchemy sessions; services own transaction boundaries through `transaction_scope`.
+- FastAPI uses request-scoped SQLAlchemy sessions that commit once after successful requests and roll back on failures; services flush changes within that request transaction.
 - Current integration tests passed against an isolated PostgreSQL 17.11 instance. The pre-existing persistent Compose volume needs a matching `.env` database credential before connecting from the host.
 - Phase 3 implements registration, login, current-user lookup, and owner-scoped project create/list/get/PATCH/delete routes. Access tokens use HS256 and the existing `access_token_minutes` setting; refresh tokens and authentication integrations remain future work.
 - Phase 3 verification: the complete backend suite passed 32 tests against a disposable PostgreSQL 17 database; `alembic upgrade head`, `alembic check`, Python compilation, and both health endpoints passed. No Phase 3 migration was needed because the existing user/project schema already supports these routes.
+- Phase 4 adds owner-scoped container/package CRUD, exact Decimal conversion to millimeters, strict `Numeric(12, 3)` input validation, and migration `20261205_03` rejecting NaN source dimensions and optional weights. The full backend suite passed 46 tests against a disposable PostgreSQL 17 database; a fresh migration reached `20261205_03 (head)`, `alembic check` detected no drift, and Python compilation passed. The persistent database was not used.
 - The packing engine will remain deterministic heuristic code.
 - AI will only advise using computed results in a later phase; it must not invent package coordinates or utilization metrics.
 - Never put secrets in frontend variables or commit a real `.env` file.
